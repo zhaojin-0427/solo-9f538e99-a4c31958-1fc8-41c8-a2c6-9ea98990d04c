@@ -1,14 +1,14 @@
 {
   "description": "影展派单样例：8 件作品、6 位评委（每人上限 3 单）。已知回避关系均已被原派单遵守。演示补位联动：在网页对 J01 -> W07 补报回避（该单已有评分 70），预览会给出“最少撤 1 张待评旧单”的改派链。",
   "works": [
-    {"code": "W01", "title": "山城夏梦"},
-    {"code": "W02", "title": "午夜信笺"},
-    {"code": "W03", "title": "河流的秘密"},
-    {"code": "W04", "title": "像素花园"},
-    {"code": "W05", "title": "北风车站"},
-    {"code": "W06", "title": "最后的放映员"},
-    {"code": "W07", "title": "潮汐之间"},
-    {"code": "W08", "title": "星尘旅店"}
+    {"code": "W01", "title": "山城夏梦", "duration": 18},
+    {"code": "W02", "title": "午夜信笺", "duration": 21},
+    {"code": "W03", "title": "河流的秘密", "duration": 15},
+    {"code": "W04", "title": "像素花园", "duration": 12},
+    {"code": "W05", "title": "北风车站", "duration": 24},
+    {"code": "W06", "title": "最后的放映员", "duration": 27},
+    {"code": "W07", "title": "潮汐之间", "duration": 19},
+    {"code": "W08", "title": "星尘旅店", "duration": 16}
   ],
   "judges": [
     {"code": "J01", "name": "林岚", "capacity": 3},

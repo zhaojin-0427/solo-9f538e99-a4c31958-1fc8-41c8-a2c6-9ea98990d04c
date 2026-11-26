@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,9 @@ MAX_WORKS = 24
 
 _WORK_KEYS = ("code", "id", "work_code", "work_id", "编号", "作品编号", "作品号")
 _WORK_TITLE_KEYS = ("title", "name", "名称", "标题", "作品名")
+_DURATION_KEYS = ("duration", "duration_minutes", "minutes", "runtime",
+                  "片长", "时长", "片长分钟")
+_MUST_KEYS = ("must_include", "must", "mandatory", "必放", "必放片")
 _JUDGE_KEYS = ("code", "id", "judge_code", "judge_id", "编号", "评委编号", "评委号")
 _JUDGE_NAME_KEYS = ("name", "judge_name", "姓名", "名字", "评委名")
 _CAP_KEYS = ("capacity", "limit", "max", "max_orders", "接单上限", "上限", "容量")
@@ -55,6 +59,39 @@ def _as_capacity(value: Any, judge_code: str, errors: list[str]) -> int:
     if cap < 0:
         errors.append(f"评委 {judge_code} 的接单上限不能为负: {cap}")
     return cap
+
+
+def _as_optional_duration(value: Any, work_code: str,
+                          errors: list[str]) -> int | None:
+    """作品片长（分钟）：可省略；给出时必须是正整数。"""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        errors.append(f"作品 {work_code} 的片长不能是布尔值: {value!r}")
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        errors.append(f"作品 {work_code} 的片长不是整数: {value!r}")
+        return None
+    if not math.isfinite(num) or not num.is_integer():
+        errors.append(f"作品 {work_code} 的片长必须是整数分钟: {value!r}")
+        return None
+    minutes = int(num)
+    if minutes <= 0:
+        errors.append(f"作品 {work_code} 的片长必须大于 0: {minutes}")
+        return None
+    return minutes
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "y", "是", "必放")
+    return False
 
 
 def parse_payload(payload: Any) -> dict:
@@ -104,7 +141,12 @@ def parse_payload(payload: Any) -> dict:
             continue
         seen_work.add(code)
         title = str(_pick(item, _WORK_TITLE_KEYS, "") or "")
-        works.append({"code": code, "title": title})
+        duration = _as_optional_duration(
+            _pick(item, _DURATION_KEYS), code, errors)
+        must_include = _as_bool(_pick(item, _MUST_KEYS, False))
+        works.append({"code": code, "title": title,
+                      "duration_minutes": duration,
+                      "must_include": must_include})
 
     # ---- 评委（数组或字典） -------------------------------------------
     judges: list[dict] = []
@@ -273,14 +315,16 @@ def load_payload(
     conn.execute("BEGIN IMMEDIATE")
     try:
         if replace:
-            for table in ("events", "previews", "assignments",
-                          "recusals", "judges", "works"):
+            for table in ("program_trials", "events", "previews",
+                          "assignments", "recusals", "judges", "works"):
                 conn.execute(f"DELETE FROM {table}")
 
         for i, w in enumerate(data["works"]):
             conn.execute(
-                "INSERT INTO works(code, title, position) VALUES(?,?,?)",
-                (w["code"], w["title"], i),
+                "INSERT INTO works(code, title, position, duration_minutes, "
+                "must_include) VALUES(?,?,?,?,?)",
+                (w["code"], w["title"], i, w["duration_minutes"],
+                 1 if w["must_include"] else 0),
             )
         for i, j in enumerate(data["judges"]):
             conn.execute(

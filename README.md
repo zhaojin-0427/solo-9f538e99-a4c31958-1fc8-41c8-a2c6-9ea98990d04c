@@ -17,6 +17,8 @@ Flask + SQLite 的服务端渲染网页（另附一套同义 JSON API）。支�
   其他派单交分不阻断确认；
 - 补不齐时列出缺评委的作品，不提供确认动作，原有效派单照旧；
 - 改派后旧单状态为 `voided`，对其交分（网页表单或 API）一律 **409 拒收**；
+- **闭幕短片场试排**：为作品填整数片长（分钟）、勾选必放片，填总片长下限/上限
+  （均 ≤240 分钟），自动求首选片单与“强制纳入任一落选片”的最高分方案；
 - 提供 `docker compose up --build` 启动方式。
 
 ---
@@ -88,7 +90,7 @@ python scripts/http_trial.py http://127.0.0.1:8000
 ```json
 {
   "works": [
-    {"code": "W01", "title": "山城夏梦"}
+    {"code": "W01", "title": "山城夏梦", "duration": 18, "must_include": true}
   ],
   "judges": [
     {"code": "J01", "name": "林岚", "capacity": 3}
@@ -105,19 +107,23 @@ python scripts/http_trial.py http://127.0.0.1:8000
 
 校验规则（不合法会返回全部错误且不写库）：
 
-- 作品 `1..24` 件，编号唯一；
+- 作品 `1..24` 件，编号唯一；`duration`（片长，整数分钟）与
+  `must_include`（必放）均可省略，给出时片长须为正整数；
 - 评委编号唯一，`capacity` 为非负整数；
 - 所有引用必须存在；原派单须满足：每作 ≤2 人且评委不同、
   不违反已知回避、评委派单数不超过上限；
 - `score` 可省略（待评），给出时须为 `0~100` 的数字（系统把分数域定为 0–100）。
 
-附带两份数据：
+附带数据：
 
 - `data/sample_data.json`：8 作品 / 6 评委（各上限 3）/ 3 条已知回避 / 16 张原派单，
-  其中 8 个分数已交。**推荐演示剧本**：对 `J01 -> W07` 补报回避
+  其中 8 个分数已交，作品均已带片长。**推荐演示剧本**：对 `J01 -> W07` 补报回避
   （该单已有 70 分），最优预览为“撤 1 张 W08 的待评单 + 新增 2 张派单”的连锁补位。
 - `examples/infeasible_demo.json`：补不齐示例。对 `J03 -> Y02` 补报回避后，
   `Y02` 会出现在缺评委列表中，预览不可确认。
+- `examples/closing_program_demo.json`：闭幕短片场示例。7 作品均有两份有效评分，
+  `C01` 预置为必放片；总片长 50–60 分钟时首选为 `C01+C02+C04`（55 分钟、534 分），
+  其余 4 部落选片各自给出强制入选组合与分差。
 
 ---
 
@@ -137,6 +143,9 @@ python scripts/http_trial.py http://127.0.0.1:8000
 | `POST /previews/<token>/confirm` | 整批确认；陈旧返回 409 并重渲染提示重算 |
 | `GET /events` | 交分/回避/作废/确认/载入审计 |
 | `GET/POST /admin/load` | 上传/粘贴 JSON、替换或追加、重载样例 |
+| `GET/POST /program` | **闭幕短片场设置**：逐片填整数片长、勾必放，保存或直接试排 |
+| `GET /programs/<token>` | 试排结果：首选片单、逐部落选片的强制入选方案与分差 |
+| `GET /programs/<token>/trial?force=<code>` | **试算一次强制入选**：把指定作品设为必须入选后重算并对比首选 |
 
 JSON API（语义与网页一致）：
 
@@ -148,7 +157,24 @@ POST /api/previews
 GET  /api/previews/<token>
 POST /api/previews/<token>/confirm
 POST /api/admin/load?replace=1        # 请求体即领域 JSON
+POST /api/program/settings            {"durations":{"W01":12},"must_include":["W01"]}
+POST /api/programs                    {"min_total":50,"max_total":60}
+GET  /api/programs/<token>
+GET  /api/programs/<token>/trial?force=W03
 ```
+
+### 4.1 闭幕短片场规则
+
+- 片长为**整数分钟**；首页/设置页可逐片填写。作品须**已填片长**且
+  **收齐两份有效评分**才可入选（补报回避作废评分后，该片要等有效评分补齐）。
+- 总片长下限、上限均为整数分钟，**都不得超过 240 分钟**，且下限 ≤ 上限。
+- 必放片缺片长或缺有效评分时，页面**指出具体哪一部并停止排片**，不产出任何片单。
+- 首选组合：总评分最高；**同分取总片长较短**者。空片单不算合规组合。
+- 对每部“合格但落选”的作品，给出“必须纳入它”时的最高分组合，并列出
+  相对首选**换入 / 换下**的片目与**分差**（首选总分 − 该组合总分）。
+  若该片在时长区间内无法纳入合规组合，明确标注无解。
+- 必放条件与时长区间下无可行组合时，页面**明示无解**。
+- 每次试排都保存**点击试排时**的有效总分快照；之后交分不会改变已生成结果。
 
 错误统一形如 `{"ok": false, "code": "already_scored|assignment_voided|...", "error": "..."}`，
 HTTP 状态码：`400` 输入问题、`404` 不存在、`409` 重复交分/旧单拒收/预览陈旧、`500` 写入失败回滚。
@@ -158,7 +184,6 @@ HTTP 状态码：`400` 输入问题、`404` 不存在、`409` 重复交分/旧�
 ## 5. 关键设计
 
 ### 5.1 “撤单最少”为什么是全局最小费用流
-
 补报回避作废一张派单后，问题不是简单地找个替补：若所有可替补评委都满额，
 可能需要撤掉该评委在其他作品上的某张**待评**单来腾名额，产生连锁改派。
 因此预览在全部作品上求全局最优。
@@ -195,6 +220,19 @@ HTTP 状态码：`400` 输入问题、`404` 不存在、`409` 重复交分/旧�
 - 预览生成只是一次普通插入，不持有事务/锁，所以“打开预览或重算期间，
   评委照常交分”；评委交分也不会被预览阻塞。
 
+### 5.3 闭幕试排为什么用按分钟背包
+
+作品 ≤24、总时长上限 240 分钟，规模很小。以“分钟”为容量做 0/1 背包：
+`best[d]` = 精确总片长 `d` 下的最高总分（换算为整数“分”避免浮点误差），
+同时保存入选位掩码以还原片目。每件合格落选片各重跑一次（强制它必须入选），
+≤24×24×240 次状态转移，瞬时完成。
+
+- 首选按 `(总分降序, 总时长升序)` 取最优；空片单被排除；
+- 每次试排先做一次只读快照，再计算并保存，保证“用计算开始时的有效总分”；
+- 强制试算复用同一快照（`works_from_settings`），与首选可直接对比；
+- `tests/test_program.py` 用 400 个随机实例与暴力枚举对比：首选与每一部
+  落选片的强制组合均与暴力最优一致。
+
 ---
 
 ## 6. 交付前自测结果（本环境实际执行）
@@ -202,7 +240,34 @@ HTTP 状态码：`400` 输入问题、`404` 不存在、`409` 重复交分/旧�
 运行环境：Python 3.11.2，Flask 3.1.3，gunicorn 27.0.1，pytest 9.2.0
 （依赖装在临时 venv 中；仓库代码未使用任何第三方算法/数据库扩展）。
 
-### 6.1 自动化测试：`python -m pytest` → **17 passed**
+### 6.1 自动化测试：`python -m pytest` → **35 passed**
+
+原有 17 项全部保留并通过；新增 `tests/test_program.py` 18 项覆盖闭幕试排：
+
+```text
+tests/test_program.py
+  test_primary_uses_highest_score_then_shorter_duration PASSED
+  test_tie_on_score_prefers_shorter_total PASSED
+  test_must_include_missing_duration_or_score_stops PASSED
+  test_must_include_honoured PASSED
+  test_infeasible_when_bounds_unreachable PASSED
+  test_empty_program_is_not_a_valid_combo PASSED
+  test_forced_combos_and_swaps PASSED
+  test_forced_excludes_ineligible PASSED
+  test_force_code_ineligible_stops PASSED
+  test_settings_validation PASSED
+  test_bound_validation PASSED
+  test_api_trial_only_uses_eligible_works PASSED
+  test_must_include_stop_reported_on_page PASSED
+  test_recusal_voids_score_then_excluded_until_rescored PASSED
+  test_old_snapshot_does_not_change_after_new_score PASSED
+  test_forced_api_and_page PASSED
+  test_program_page_renders PASSED
+  test_loader_accepts_duration_and_must PASSED
+```
+
+另有一次性对拍（未入库为固定用例）：400 个随机实例的“首选组合 + 每部落选片
+强制组合”全部与暴力枚举一致。
 
 ```text
 tests/test_flows.py
@@ -267,7 +332,44 @@ tests/test_solver.py
 - `compose.yml` 通过 YAML 解析，服务/端口/卷/构建上下文齐全；
   所有 JSON 样例均可解析；`python -m compileall app tests scripts` 通过。
 
-### 6.3 手工复现这两个规定动作（UI）
+### 6.3 闭幕短片场实测（真实 gunicorn，`examples/closing_program_demo.json`）
+
+在 `:8011` 用与 Docker 相同的 gunicorn 命令起服务，经网页表单/API 实测：
+
+```text
+[200] /program 设置页渲染（逐片片长输入 + 必放勾选 + 总片长上下限）
+[302] POST /program（action=trial）→ /programs/<token>
+[200] 首选 C01+C02+C04：55 分钟 / 534 分（C01 为必放）
+      落选片 C03：C01+C03+C04（57 分），换入 C03、换下 C02，少 6 分
+      落选片 C05：C01+C04+C05（50 分），换入 C05、换下 C02，少 1 分
+      落选片 C06：C01+C05+C06（56 分），换入 C05+C06、换下 C02+C04，少 31 分
+      落选片 C07：C01+C02+C07（60 分），换入 C07、换下 C04，少 19 分
+[200] 固定 60 分钟：首选 C01+C02+C07（515 分），其余 4 部落选片均“无法纳入”
+[200] 200–240 分钟：无解（infeasible，明示无解）
+[400] 上限 300 分钟 → bound_out_of_range；下限 60 > 上限 50 → bounds_inverted
+[400] 片长填 abc → 保留原输入并提示“不是整数分钟”
+[200] 对 C01 补报回避（作废 86 分）后：C01 被列为“有效评分 1/2”，必放时试排停止并点名
+[200] 强制入选试算 force=C06：C01+C05+C06 / 56 分钟 / 503 分，换入 C06 换出 C02+C04，少 31 分
+[200] force=C01（已作废评分的必放片）→ 停止并点名；force=不存在 → “作品不存在”
+[404] 不存在的试排单号 /programs/<bad> 与 /programs/<bad>/trial
+```
+
+同时 `scripts/http_trial.py` 在原样例上仍 **23/23 PASS**（旧流程无回归）；
+旧库迁移实测：对无新列的旧 SQLite 执行 `init` 自动补上
+`duration_minutes` / `must_include` 并建 `program_trials` 表。
+
+### 6.4 手工复现闭幕短片场（UI）
+
+1. `docker compose up --build` → <http://localhost:8000>；
+2. 顶部导航进入“闭幕短片场”（或首页“闭幕短片场试排”按钮）；
+3. 逐片填整数片长，勾选必放片（如 `C01`），填总片长下限 `50`、上限 `60`；
+4. 点“保存并试排”→ 结果页显示首选 `C01+C02+C04`（55 分钟、534 分）；
+5. 下方“落选片”表逐部列出强制入选组合、换入/换下与分差；
+   点某部“试算强制入选”可看到与首选的对比；
+6. 故意把必放片设为缺分或片长留空再试排 → 页面点名该片并停止排片；
+   把上限改为 `300` → 提示不得超过 240 分钟。
+
+### 6.5 手工复现补位/回避两个规定动作（UI）
 
 1. `docker compose up --build` → <http://localhost:8000>；
 2. 打开“补报回避”，选 `J01` / `W07` 并确认（提示 #13 单 70 分已作废）；
@@ -296,17 +398,19 @@ tests/test_solver.py
 │   ├── __main__.py        # python -m app
 │   ├── cli.py             # init / load / serve
 │   ├── db.py              # 连接、PRAGMA、schema 初始化
-│   ├── schema.sql         # works/judges/recusals/assignments/previews/events
+│   ├── schema.sql         # works/judges/recusals/assignments/previews/events/program_trials
 │   ├── solver.py          # 最小费用最大流补位规划（纯逻辑、可单测）
+│   ├── program.py         # 闭幕短片场试排：按分钟背包 + 落选片强制组合
 │   ├── loader.py          # JSON 解析/校验/原子载入
-│   ├── service.py         # 交分/回避/预览/确认/总览（事务与并发）
+│   ├── service.py         # 交分/回避/预览/确认/总览/试排（事务与并发）
 │   ├── routes.py          # 网页路由 + /api JSON 接口
-│   ├── templates/         # 9 个服务端渲染模板
+│   ├── templates/         # 12 个服务端渲染模板
 │   └── static/style.css
 ├── data/sample_data.json
 ├── examples/infeasible_demo.json
+├── examples/closing_program_demo.json
 ├── scripts/http_trial.py  # 纯标准库真实 HTTP 端到端试跑
-├── tests/                 # 17 个 pytest 用例（含暴力对拍/并发/故障注入）
+├── tests/                 # 35 个 pytest 用例（含暴力对拍/并发/故障注入/试排）
 ├── Dockerfile
 ├── compose.yml
 ├── entrypoint.sh
@@ -333,10 +437,16 @@ tests/test_solver.py
 4. 部署形态按 **单 gunicorn worker + 多线程**设计（SQLite 单写者模型）；
    不建议多 worker/多实例同时写同一个 SQLite 文件。需要横向扩展应换
    PostgreSQL（SQL 与事务写法可平滑迁移）。
-5. `previews/events` 会持续累积（量很小），未做定期清理；预览 token 不过期，
-   但确认时总会按当前数据库重新校验，陈旧计划不可能被错误执行。
+5. `previews/events/program_trials` 会持续累积（量很小），未做定期清理；
+   预览 token 与试排 token 都不过期；预览确认时总会按当前数据库重新校验，
+   陈旧计划不可能被错误执行。试排则按设计固定使用生成时的评分快照。
 6. “缺评委作品”的列表来自一个最大流最优填充方案下未满足的作品集合；
    在极端全局容量竞争下，具体哪几件被列为缺口可能随等价最优解略有差异，
    但“是否完全可补齐”的判断是精确的。
 7. 未提供浏览器 JS 自动化截图；所有 UI 路径均通过 Flask test client
    与真实 HTTP 请求验证状态码和关键文案。
+8. 闭幕试排以“分钟”为背包容量做精确 DP，总片长上限固定 240 分钟；
+   若未来允许更长片单需相应调整（算法为伪多项式，仍会很快）。片长只收
+   正整数分钟，不支持秒级时长；分数按现有“两份有效评分之和”计算，
+   不另设权重。强制入选试算复用**原试排的评分快照**，不与后来新交的分混合；
+   如需用最新分数，请回设置页重新试排。

@@ -1,0 +1,45 @@
+{
+  "description": "闭幕短片场试排演示：7 件作品、6 位评委，全部为两份有效评分。片长合计 149 分钟。C01 预置为必放片。示例：总片长 50–60 分钟时首选为 C01+C02+C04（55 分钟、总分 534）；落选片 C03/C05/C06/C07 各自给出强制入选组合与分差；总片长固定 60 分钟时首选变为 C01+C02+C07（515 分），其余落选片在精确时长下无解。对 C01 补报回避后，该片要等另一份有效评分补齐才能再入选。",
+  "works": [
+    {"code": "C01", "title": "晨雾码头", "duration": 12, "must_include": true},
+    {"code": "C02", "title": "旧胶片", "duration": 18},
+    {"code": "C03", "title": "海与信号灯", "duration": 20},
+    {"code": "C04", "title": "三月的房间", "duration": 25},
+    {"code": "C05", "title": "夜行列车", "duration": 13},
+    {"code": "C06", "title": "无声合唱", "duration": 31},
+    {"code": "C07", "title": "返场", "duration": 30}
+  ],
+  "judges": [
+    {"code": "J01", "name": "林岚", "capacity": 4},
+    {"code": "J02", "name": "陈默", "capacity": 4},
+    {"code": "J03", "name": "苏黎", "capacity": 3},
+    {"code": "J04", "name": "周野", "capacity": 3},
+    {"code": "J05", "name": "何田", "capacity": 3},
+    {"code": "J06", "name": "方澄", "capacity": 3}
+  ],
+  "recusals": [
+    {"judge": "J02", "work": "C06", "reason": "与制片人为旧同事"}
+  ],
+  "assignments": [
+    {"work": "C01", "judge": "J01", "score": 86},
+    {"work": "C01", "judge": "J02", "score": 91},
+
+    {"work": "C02", "judge": "J03", "score": 88},
+    {"work": "C02", "judge": "J04", "score": 82},
+
+    {"work": "C03", "judge": "J01", "score": 84},
+    {"work": "C03", "judge": "J05", "score": 80},
+
+    {"work": "C04", "judge": "J02", "score": 95},
+    {"work": "C04", "judge": "J03", "score": 92},
+
+    {"work": "C05", "judge": "J04", "score": 90},
+    {"work": "C05", "judge": "J06", "score": 79},
+
+    {"work": "C06", "judge": "J05", "score": 76},
+    {"work": "C06", "judge": "J06", "score": 81},
+
+    {"work": "C07", "judge": "J01", "score": 83},
+    {"work": "C07", "judge": "J05", "score": 85}
+  ]
+}

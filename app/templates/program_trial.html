@@ -1,0 +1,224 @@
+{% extends "base.html" %}
+{% block title %}闭幕短片场试排结果 · 影展评审调度{% endblock %}
+{% block content %}
+{% set settings = trial.settings %}
+{% set primary = trial.primary %}
+
+<p class="kv"><a href="{{ url_for('main.program_page') }}">← 返闭幕短片场设置</a></p>
+<h1>闭幕短片场 · 试排结果</h1>
+<p class="sub">
+  总片长区间 <strong>{{ settings.min_total }}–{{ settings.max_total }} 分钟</strong>
+  · 试排单号 <span class="mono">{{ trial.token[:10] }}…</span>
+  · 生成于 {{ trial.created_at }}
+  · 本次使用试排开始时的有效总分快照。
+</p>
+
+{% if forced_run %}
+  <div class="alert info">
+    本次为<strong>强制入选试算</strong>：额外要求 <span class="mono">{{ forced_run }}</span> 必须入选。
+    {% if primary %}
+      结果显示在下方（首选与对照仍按原始试排）。
+    {% endif %}
+    <a href="{{ url_for('main.program_trial_show', token=trial.token) }}">← 返回原始试排</a>
+  </div>
+
+  {% if trial.stopped %}
+    <div class="alert err">
+      <strong>无法完成强制入选试算：</strong>
+      下列作品不满足入选条件，已停止排片。
+      <ul>
+        {% for i in trial.issues %}
+          <li><span class="mono">{{ i.code }}</span>{% if i.title %} · {{ i.title }}{% endif %}：{{ i.reason }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% elif trial.infeasible %}
+    <div class="alert err">
+      <strong>无法把 {{ forced_run }} 纳入合规组合。</strong>
+      在必放条件与 {{ settings.min_total }}–{{ settings.max_total }} 分钟的总片长区间内，
+      没有能包含 {{ forced_run }} 的可行组合。
+    </div>
+  {% endif %}
+{% endif %}
+
+{% if trial.stopped and not forced_run %}
+  <div class="alert err">
+    <strong>试排已停止：必放片不满足入选条件。</strong>
+    下列必放片缺片长或缺有效评分，请先补齐后再试排；本次<strong>不产出任何片单</strong>。
+    <ul>
+      {% for i in trial.issues %}
+        <li><span class="mono">{{ i.code }}</span>{% if i.title %} · {{ i.title }}{% endif %}：{{ i.reason }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+{% endif %}
+
+{% if trial.excluded %}
+  <div class="panel tight">
+    <table class="grid">
+      <thead><tr><th colspan="3">不可入选的作品（缺片长或未收齐两份有效评分）</th></tr>
+      <tr><th>作品</th><th>原因</th><th>提示</th></tr></thead>
+      <tbody>
+      {% for x in trial.excluded %}
+        <tr>
+          <td class="mono">{{ x.code }}{% if x.title %} <span class="kv">{{ x.title }}</span>{% endif %}</td>
+          <td>{{ x.reason }}</td>
+          <td class="kv">
+            {% if '缺片长' in x.reason %}到上方设置页填写整数片长。{% endif %}
+            {% if '评分' in x.reason %}需等有效评分补齐（补报回避会作废评分）。{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endif %}
+
+{% if primary %}
+  <h2>首选组合（总分最高；同分取总片长较短）</h2>
+  <div class="cards">
+    <div class="stat"><div class="n">{{ primary.codes|length }}</div><div class="l">入选作品数</div></div>
+    <div class="stat"><div class="n">{{ primary.total_duration }}</div><div class="l">总片长（分钟）</div></div>
+    <div class="stat"><div class="n">{{ primary.total_score | score_fmt }}</div><div class="l">总分</div></div>
+    <div class="stat"><div class="n">{{ trial.must_include|length }}</div><div class="l">必放片</div></div>
+  </div>
+  <div class="panel tight">
+    <table class="grid">
+      <thead><tr><th>作品</th><th>片长</th><th>总分</th><th></th></tr></thead>
+      <tbody>
+      {% for w in primary.works %}
+        <tr>
+          <td class="mono">{{ w.code }}{% if w.title %} <span class="kv">{{ w.title }}</span>{% endif %}</td>
+          <td>{{ w.duration }} 分钟</td>
+          <td class="mono">{{ w.score | score_fmt }}</td>
+          <td>{% if w.code in trial.must_include %}<span class="badge active">必放</span>{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if not forced_run %}
+    <h2>落选片：纳入它的最高分组合</h2>
+    <p class="help">
+      每部合格但未进首选的片子，下面给出“必须放它”时的最高分组合，
+      以及相对首选换入 / 换下的片目和分差。分差 = 首选总分 − 该组合总分。
+    </p>
+    {% if trial.forced %}
+      <div class="panel tight">
+        <table class="grid">
+          <thead>
+            <tr>
+              <th>落选片</th><th>纳入后组合</th><th>换入</th><th>换下</th>
+              <th>组合总分</th><th>分差</th><th></th>
+            </tr>
+          </thead>
+          <tbody>
+          {% for f in trial.forced %}
+            <tr>
+              <td class="mono"><strong>{{ f.code }}</strong>{% if f.title %} <span class="kv">{{ f.title }}</span>{% endif %}</td>
+              {% if f.feasible %}
+                <td>
+                  <span class="mono">{{ f.combo.codes|join(' + ') }}</span>
+                  <div class="kv">{{ f.combo.total_duration }} 分钟</div>
+                </td>
+                <td>
+                  {% for x in f.swap_in %}
+                    <span class="badge active">{{ x.code }}</span>
+                  {% else %}<span class="kv">—</span>{% endfor %}
+                </td>
+                <td>
+                  {% for x in f.swap_out %}
+                    <span class="badge voided">{{ x.code }}</span>
+                  {% else %}<span class="kv">—</span>{% endfor %}
+                </td>
+                <td class="mono">{{ f.combo.total_score | score_fmt }}</td>
+                <td>
+                  {% if f.score_loss > 0 %}
+                    <span class="badge stale">少 {{ f.score_loss | score_fmt }} 分</span>
+                  {% elif f.score_loss == 0 %}
+                    <span class="badge scored">同分</span>
+                  {% else %}
+                    <span class="badge active">多 {{ (-f.score_loss) | score_fmt }} 分</span>
+                  {% endif %}
+                  <div class="kv">
+                    {% if f.duration_delta > 0 %}+{{ f.duration_delta }}{% else %}{{ f.duration_delta }}{% endif %} 分钟
+                  </div>
+                </td>
+                <td>
+                  <a class="btn small secondary"
+                     href="{{ url_for('main.program_trial_forced', token=trial.token, force=f.code) }}">
+                    试算强制入选
+                  </a>
+                </td>
+              {% else %}
+                <td colspan="4" class="kv">{{ f.reason }}</td>
+                <td>—</td>
+                <td>
+                  <a class="btn small secondary"
+                     href="{{ url_for('main.program_trial_forced', token=trial.token, force=f.code) }}">
+                    试算强制入选
+                  </a>
+                </td>
+              {% endif %}
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="alert info">所有合格作品都在首选组合中，没有落选片。</div>
+    {% endif %}
+  {% endif %}
+
+{% elif not trial.stopped and trial.infeasible and not forced_run %}
+  <div class="alert err">
+    <strong>无解：排不出合规组合。</strong>
+    在必放条件、总片长 {{ settings.min_total }}–{{ settings.max_total }} 分钟区间
+    与“两份有效评分”限制下，没有可行的片单。请调整片长或放宽总片长区间后重试。
+  </div>
+{% endif %}
+
+{% if forced_run and primary %}
+  <h2>与原始首选的对比</h2>
+  {% set orig = trial.original.primary %}
+  <div class="panel">
+    {% if orig %}
+      <p>
+        原始首选：<span class="mono">{{ orig.codes|join(' + ') }}</span>
+        （{{ orig.total_duration }} 分钟，总分 {{ orig.total_score | score_fmt }}）
+      </p>
+      {% set forced_codes = primary.codes %}
+      {% set orig_codes = orig.codes %}
+      <p>
+        强制 {{ forced_run }} 后：
+        <span class="mono">{{ forced_codes|join(' + ') }}</span>
+        （{{ primary.total_duration }} 分钟，总分 {{ primary.total_score | score_fmt }}）
+      </p>
+      {% set swap_in = [] %}
+      {% set swap_out = [] %}
+      {% for c in forced_codes %}{% if c not in orig_codes %}{% set _ = swap_in.append(c) %}{% endif %}{% endfor %}
+      {% for c in orig_codes %}{% if c not in forced_codes %}{% set _ = swap_out.append(c) %}{% endif %}{% endfor %}
+      <p>
+        <strong>换入：</strong>
+        {% for c in swap_in %}<span class="badge active">{{ c }}</span> {% else %}<span class="kv">无</span>{% endfor %}
+        &nbsp; <strong>换下：</strong>
+        {% for c in swap_out %}<span class="badge voided">{{ c }}</span> {% else %}<span class="kv">无</span>{% endfor %}
+      </p>
+      <p><strong>分差：</strong>
+        {% set loss = orig.total_score - primary.total_score %}
+        {% if loss > 0 %}少 {{ loss | score_fmt }} 分
+        {% elif loss < 0 %}多 {{ (-loss) | score_fmt }} 分
+        {% else %}与首选同分{% endif %}
+      </p>
+    {% else %}
+      <p class="kv">原始试排没有首选组合，无法对比。</p>
+    {% endif %}
+  </div>
+{% endif %}
+
+<div class="toolbar">
+  <a class="btn secondary" href="{{ url_for('main.program_page') }}">修改片长/必放并重新试排</a>
+  <a class="btn secondary" href="{{ url_for('main.program_trial_show', token=trial.token) }}">刷新本页</a>
+</div>
+{% endblock %}

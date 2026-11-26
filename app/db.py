@@ -39,8 +39,24 @@ def connect(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection
     return conn
 
 
+def _ensure_program_columns(conn: sqlite3.Connection) -> None:
+    """兼容旧库：为已有 works 表补上闭幕试排所需列。
+
+    ``CREATE TABLE IF NOT EXISTS`` 不会修改已存在的表，所以旧数据库必须
+    显式 ALTER；新库执行时这些列已存在，是空操作。
+    """
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(works)")}
+    if "duration_minutes" not in columns:
+        conn.execute("ALTER TABLE works ADD COLUMN duration_minutes INTEGER")
+    if "must_include" not in columns:
+        conn.execute(
+            "ALTER TABLE works ADD COLUMN must_include INTEGER NOT NULL DEFAULT 0"
+        )
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    _ensure_program_columns(conn)
 
 
 def get_db() -> sqlite3.Connection:

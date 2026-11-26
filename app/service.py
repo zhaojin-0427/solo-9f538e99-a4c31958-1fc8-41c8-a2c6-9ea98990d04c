@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 from typing import Any
 
+from .program import MAX_TOTAL_MINUTES, ProgramWork, plan_program
 from .solver import AssignmentView, plan_replacement
 
 SCORE_MIN = 0.0
@@ -210,6 +211,200 @@ def report_recusal(db: sqlite3.Connection, judge_code: str, work_code: str,
         "work_code": work_code,
         "already_recused": already,
         "voided": voided,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 闭幕短片场：片长 / 必放设置与试排
+# ---------------------------------------------------------------------------
+
+def parse_duration(raw: Any, label: str = "片长") -> int | None:
+    """把网页输入的片长解析为整数分钟；空字符串表示未填（None）。"""
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ServiceError(f"{label}必须是整数分钟", 400, "invalid_duration")
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            value = float(text)
+        except ValueError:
+            raise ServiceError(f"{label}不是整数分钟: {raw!r}", 400,
+                               "invalid_duration")
+    elif isinstance(raw, (int, float)):
+        value = float(raw)
+    else:
+        raise ServiceError(f"{label}格式无法识别", 400, "invalid_duration")
+
+    if not math.isfinite(value) or not value.is_integer():
+        raise ServiceError(f"{label}必须是整数分钟: {raw!r}", 400,
+                           "invalid_duration")
+    minutes = int(value)
+    if minutes <= 0:
+        raise ServiceError(f"{label}必须大于 0 分钟", 400, "invalid_duration")
+    return minutes
+
+
+def parse_total_bound(raw: Any, label: str,
+                      allow_zero: bool = False) -> int:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raise ServiceError(f"请填写{label}", 400, "missing_bound")
+    if isinstance(raw, bool):
+        raise ServiceError(f"{label}必须是整数分钟", 400, "invalid_duration")
+    text = raw.strip() if isinstance(raw, str) else raw
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        raise ServiceError(f"{label}不是整数分钟: {raw!r}", 400,
+                           "invalid_duration")
+    if not math.isfinite(value) or not value.is_integer():
+        raise ServiceError(f"{label}必须是整数分钟: {raw!r}", 400,
+                           "invalid_duration")
+    minutes = int(value)
+    if minutes < 0 or (minutes == 0 and not allow_zero):
+        raise ServiceError(
+            f"{label}必须{'不小于' if allow_zero else '大于'} 0 分钟",
+            400, "invalid_duration")
+    if minutes > MAX_TOTAL_MINUTES:
+        raise ServiceError(
+            f"{label} {minutes} 分钟超过 {MAX_TOTAL_MINUTES} 分钟上限",
+            400, "bound_out_of_range")
+    return minutes
+
+
+def save_program_settings(db: sqlite3.Connection,
+                          durations: dict[str, Any],
+                          must_codes: set[str]) -> None:
+    """保存每部作品的片长与“必放”勾选。
+
+    ``durations`` 为 work_code -> 原始输入（空串/None 表示清空片长）。
+    ``must_codes`` 为本次勾选的必放作品编号（未勾选即取消必放）。
+    任何非法片长整体拒绝，不写库。
+    """
+    known = {r["code"] for r in db.execute("SELECT code FROM works")}
+    parsed: dict[str, int | None] = {}
+    for code, raw in durations.items():
+        if code not in known:
+            raise ServiceError(f"作品 {code} 不存在", 404, "work_not_found")
+        parsed[code] = parse_duration(raw, f"作品 {code} 的片长")
+
+    unknown_must = must_codes - known
+    if unknown_must:
+        raise ServiceError(
+            f"必放片包含不存在的作品: {', '.join(sorted(unknown_must))}",
+            404, "work_not_found")
+
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        for code, minutes in parsed.items():
+            db.execute("UPDATE works SET duration_minutes=? WHERE code=?",
+                       (minutes, code))
+        db.execute("UPDATE works SET must_include=0")
+        for code in must_codes:
+            db.execute("UPDATE works SET must_include=1 WHERE code=?", (code,))
+        add_event(db, "program_settings_saved", {
+            "durations": {c: m for c, m in parsed.items() if m is not None},
+            "must_include": sorted(must_codes),
+        })
+        db.execute("COMMIT")
+    except ServiceError:
+        _rollback_quiet(db)
+        raise
+    except Exception as exc:
+        _rollback_quiet(db)
+        raise ServiceError(f"保存试排设置失败：{exc}", 500,
+                           "write_failed") from exc
+
+
+def program_works_snapshot(db: sqlite3.Connection) -> list[ProgramWork]:
+    """一次性读取作品与有效总分，作为本次试排的输入快照。
+
+    有效总分严格按“status='active' 且已交分”的派单统计；补报回避作废的
+    评分不计入，因此该片在评分补齐前不能入选。
+    """
+    db.execute("BEGIN")
+    try:
+        rows = db.execute(
+            "SELECT code, title, position, duration_minutes, must_include "
+            "FROM works ORDER BY position, code"
+        ).fetchall()
+        score_rows = db.execute(
+            "SELECT work_code, COUNT(*) AS n, SUM(score) AS total "
+            "FROM assignments WHERE status='active' AND score IS NOT NULL "
+            "GROUP BY work_code"
+        ).fetchall()
+    except Exception:
+        _rollback_quiet(db)
+        raise
+    else:
+        db.execute("COMMIT")
+
+    scores = {r["work_code"]: (r["n"], r["total"]) for r in score_rows}
+    snapshot: list[ProgramWork] = []
+    for r in rows:
+        n, total = scores.get(r["code"], (0, None))
+        valid_total = (round(float(total), 2)
+                       if n == 2 and total is not None else None)
+        snapshot.append(ProgramWork(
+            code=r["code"],
+            title=r["title"] or "",
+            position=r["position"],
+            duration=r["duration_minutes"],
+            must_include=bool(r["must_include"]),
+            valid_scores=n,
+            total_score=valid_total,
+        ))
+    return snapshot
+
+
+def create_program_trial(db: sqlite3.Connection, min_total: int,
+                         max_total: int) -> tuple[str, dict]:
+    """按当前有效评分快照试排并保存结果。"""
+    snapshot = program_works_snapshot(db)
+    result = plan_program(snapshot, min_total, max_total)
+    settings = {
+        "min_total": min_total,
+        "max_total": max_total,
+        "works": [
+            {"code": w.code, "title": w.title,
+             "duration": w.duration, "must_include": w.must_include,
+             "valid_scores": w.valid_scores, "total_score": w.total_score}
+            for w in snapshot
+        ],
+    }
+    token = secrets.token_urlsafe(12)
+    db.execute(
+        "INSERT INTO program_trials(token, settings_json, result_json) "
+        "VALUES(?,?,?)",
+        (token,
+         json.dumps(settings, ensure_ascii=False),
+         json.dumps(result, ensure_ascii=False)),
+    )
+    add_event(db, "program_trial_created", {
+        "token": token,
+        "min_total": min_total,
+        "max_total": max_total,
+        "stopped": result.get("stopped"),
+        "infeasible": result.get("infeasible"),
+        "primary": (result.get("primary") or {}).get("codes", []),
+        "must_include": result.get("must_include", []),
+    })
+    return token, {"settings": settings, **result}
+
+
+def get_program_trial(db: sqlite3.Connection, token: str) -> dict:
+    row = db.execute(
+        "SELECT * FROM program_trials WHERE token=?", (token,)
+    ).fetchone()
+    if row is None:
+        raise ServiceError("试排记录不存在", 404, "trial_not_found")
+    return {
+        "token": token,
+        "created_at": row["created_at"],
+        "settings": json.loads(row["settings_json"]),
+        **json.loads(row["result_json"]),
     }
 
 
@@ -514,7 +709,8 @@ def confirm_preview(db: sqlite3.Connection, token: str,
 
 def overview(db: sqlite3.Connection) -> dict:
     works = [dict(r) for r in db.execute(
-        "SELECT code, title, position FROM works ORDER BY position, code")]
+        "SELECT code, title, position, duration_minutes, must_include "
+        "FROM works ORDER BY position, code")]
     judges = [dict(r) for r in db.execute(
         "SELECT code, name, capacity FROM judges ORDER BY position, code")]
 

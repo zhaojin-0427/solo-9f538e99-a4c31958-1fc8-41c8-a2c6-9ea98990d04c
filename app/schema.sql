@@ -4,7 +4,9 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS works (
     code     TEXT PRIMARY KEY,          -- 作品编号
     title    TEXT NOT NULL DEFAULT '',
-    position INTEGER NOT NULL DEFAULT 0 -- 保留 JSON 中的顺序
+    position INTEGER NOT NULL DEFAULT 0, -- 保留 JSON 中的顺序
+    duration_minutes INTEGER,           -- 片长（分钟）；NULL = 未填
+    must_include INTEGER NOT NULL DEFAULT 0 -- 1 = 闭幕短片场必放
 );
 
 CREATE TABLE IF NOT EXISTS judges (
@@ -55,6 +57,14 @@ CREATE TABLE IF NOT EXISTS previews (
     result_json     TEXT NOT NULL DEFAULT '',
     created_at      TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     confirmed_at    TEXT
+);
+
+-- 闭幕短片场试排：保存每次计算时的输入与结果，便于回看/复核
+CREATE TABLE IF NOT EXISTS program_trials (
+    token         TEXT PRIMARY KEY,
+    settings_json TEXT NOT NULL,
+    result_json   TEXT NOT NULL,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
 CREATE TABLE IF NOT EXISTS events (

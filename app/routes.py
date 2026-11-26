@@ -14,6 +14,9 @@
     POST /previews/<token>/confirm 整批确认改派
     GET  /events                   操作审计
     GET/POST /admin/load            载入 JSON
+    GET/POST /program               闭幕短片场设置（片长/必放）并可试排
+    GET  /programs/<token>          试排结果
+    GET  /programs/<token>/trial    试算一次强制入选
 
 JSON API 在 /api 下，语义与网页完全一致，便于脚本/自测：
     GET  /api/state
@@ -23,10 +26,15 @@ JSON API 在 /api 下，语义与网页完全一致，便于脚本/自测：
     GET  /api/previews/<token>
     POST /api/previews/<token>/confirm
     POST /api/admin/load
+    POST /api/program/settings
+    POST /api/programs
+    GET  /api/programs/<token>
+    GET  /api/programs/<token>/trial
 """
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from flask import (
     Blueprint, jsonify, redirect, render_template, request, url_for,
@@ -34,9 +42,12 @@ from flask import (
 
 from .db import get_db
 from .loader import LoaderError, load_payload
+from .program import plan_program, works_from_settings
 from .service import (
-    ServiceError, assess_preview, confirm_preview, create_preview,
-    overview, report_recusal, submit_score,
+    MAX_TOTAL_MINUTES, ServiceError, assess_preview, confirm_preview,
+    create_preview, create_program_trial, get_program_trial, overview,
+    parse_total_bound, program_works_snapshot, report_recusal,
+    save_program_settings, submit_score,
 )
 
 bp = Blueprint("main", __name__)
@@ -295,6 +306,145 @@ def preview_confirm(token: str):
 
 
 # ---------------------------------------------------------------------------
+# 闭幕短片场：片长设置与试排
+# ---------------------------------------------------------------------------
+
+@bp.route("/program", methods=["GET", "POST"])
+def program_page():
+    """闭幕短片场设置页：逐片填整数片长、勾必放；可保存或直接试排。"""
+    db = get_db()
+    settings_saved = request.args.get("saved") == "1"
+    form_error = None
+    status = 200
+    form = request.form if request.method == "POST" else None
+    raw_durations: dict[str, str] = {}
+    raw_must: set[str] = set()
+
+    if form is not None:
+        bounds = None
+        if form.get("action") == "trial":
+            try:
+                bounds = _parse_bounds(form)
+            except ServiceError as err:
+                form_error = err.message
+                status = err.status
+        raw_durations, raw_must = _parse_schedule_form(form)
+        if bounds is not None:
+            try:
+                save_program_settings(db, raw_durations, raw_must)
+                token, _ = create_program_trial(db, *bounds)
+            except ServiceError as err:
+                form_error = err.message
+                status = err.status
+            else:
+                return redirect(url_for("main.program_trial_show",
+                                        token=token))
+        elif form.get("action") != "trial":
+            try:
+                save_program_settings(db, raw_durations, raw_must)
+            except ServiceError as err:
+                form_error = err.message
+                status = err.status
+            else:
+                return redirect(url_for("main.program_page", saved="1"))
+
+    return render_template(
+        "program.html",
+        works=program_works_snapshot(db),
+        form_error=form_error,
+        settings_saved=settings_saved,
+        max_minutes=MAX_TOTAL_MINUTES,
+        min_total=(form.get("min_total", "") if form is not None else ""),
+        max_total=(form.get("max_total", "") if form is not None else ""),
+        raw_durations=raw_durations if form is not None else None,
+        raw_must=raw_must if form is not None else None,
+    ), status
+
+
+def _parse_schedule_form(form) -> tuple[dict[str, Any], set[str]]:
+    durations: dict[str, Any] = {}
+    for key in form.keys():
+        if key.startswith("duration_"):
+            durations[key[len("duration_"):]] = form.get(key, "")
+    must_codes = {v for v in form.getlist("must_include") if v}
+    return durations, must_codes
+
+
+def _parse_bounds(form) -> tuple[int, int]:
+    min_total = parse_total_bound(form.get("min_total"), "总片长下限",
+                                  allow_zero=True)
+    max_total = parse_total_bound(form.get("max_total"), "总片长上限")
+    if min_total > max_total:
+        raise ServiceError(
+            f"总片长下限 {min_total} 分钟大于上限 {max_total} 分钟",
+            400, "bounds_inverted")
+    return min_total, max_total
+
+
+def _run_program_trial(db, form) -> str:
+    token, _ = create_program_trial(db, *_parse_bounds(form))
+    return token
+
+
+@bp.post("/program/trial")
+def program_trial_submit():
+    """独立试排入口（片长/必放已在设置页保存过）。"""
+    db = get_db()
+    try:
+        token = _run_program_trial(db, request.form)
+    except ServiceError as err:
+        return render_template(
+            "program.html",
+            works=program_works_snapshot(db),
+            form_error=err.message,
+            settings_saved=False,
+            max_minutes=MAX_TOTAL_MINUTES,
+            min_total=request.form.get("min_total", ""),
+            max_total=request.form.get("max_total", ""),
+            raw_durations=None,
+            raw_must=None,
+        ), err.status
+    return redirect(url_for("main.program_trial_show", token=token))
+
+
+@bp.get("/programs/<token>")
+def program_trial_show(token: str):
+    db = get_db()
+    trial = get_program_trial(db, token)
+    return render_template("program_trial.html", trial=trial,
+                           max_minutes=MAX_TOTAL_MINUTES)
+
+
+@bp.get("/programs/<token>/trial")
+def program_trial_forced(token: str):
+    """试算一次强制入选：额外指定一部作品必须入选，重算并展示。
+
+    ``force`` 可以是当前落选片、已在首选中的片、或不合格作品；
+    后两种情况会明确说明无法强制入选的原因。
+    """
+    db = get_db()
+    original = get_program_trial(db, token)
+    force_code = (request.args.get("force") or "").strip()
+    if not force_code:
+        raise ServiceError("请指定要强制入选的作品编号", 400,
+                           "missing_force_code")
+    snapshot = works_from_settings(original["settings"])
+    result = plan_program(snapshot, original["settings"]["min_total"],
+                          original["settings"]["max_total"],
+                          force_code=force_code)
+    forced_view = {
+        "token": token,
+        "created_at": original["created_at"],
+        "settings": original["settings"],
+        "original": original,
+        **result,
+    }
+    return render_template("program_trial.html", trial=forced_view,
+                           max_minutes=MAX_TOTAL_MINUTES,
+                           forced_run=force_code)
+
+
+# ---------------------------------------------------------------------------
 # 审计事件
 # ---------------------------------------------------------------------------
 
@@ -432,3 +582,60 @@ def api_admin_load():
     except LoaderError as err:
         return jsonify({"ok": False, "errors": err.errors}), 400
     return jsonify({"ok": True, "summary": summary})
+
+
+# ---- 闭幕短片场 -----------------------------------------------------------
+
+@api.post("/program/settings")
+def api_program_settings():
+    """保存片长与必放：{"durations": {"W01": 12}, "must_include": ["W01"]}"""
+    body = request.get_json(silent=True) or {}
+    raw_durations = body.get("durations") or {}
+    if not isinstance(raw_durations, dict):
+        raise ServiceError("durations 必须是对象 {作品编号: 整数分钟}",
+                           400, "invalid_durations")
+    must = body.get("must_include") or []
+    if not isinstance(must, list):
+        raise ServiceError("must_include 必须是作品编号数组", 400,
+                           "invalid_must_include")
+    save_program_settings(get_db(), raw_durations,
+                          {str(m).strip() for m in must if str(m).strip()})
+    return jsonify({"ok": True})
+
+
+@api.post("/programs")
+def api_program_trial():
+    body = request.get_json(silent=True) or {}
+    min_total = parse_total_bound(body.get("min_total"), "总片长下限",
+                                  allow_zero=True)
+    max_total = parse_total_bound(body.get("max_total"), "总片长上限")
+    if min_total > max_total:
+        raise ServiceError(
+            f"总片长下限 {min_total} 分钟大于上限 {max_total} 分钟",
+            400, "bounds_inverted")
+    token, result = create_program_trial(get_db(), min_total, max_total)
+    return jsonify({"ok": True, "token": token,
+                    "trial_url": url_for("main.program_trial_show",
+                                         token=token),
+                    **result})
+
+
+@api.get("/programs/<token>")
+def api_program_trial_get(token: str):
+    return jsonify({"ok": True, **get_program_trial(get_db(), token)})
+
+
+@api.get("/programs/<token>/trial")
+def api_program_trial_forced(token: str):
+    original = get_program_trial(get_db(), token)
+    force_code = (request.args.get("force") or "").strip()
+    if not force_code:
+        raise ServiceError("请用 ?force=作品编号 指定强制入选作品", 400,
+                           "missing_force_code")
+    snapshot = works_from_settings(original["settings"])
+    result = plan_program(snapshot, original["settings"]["min_total"],
+                          original["settings"]["max_total"],
+                          force_code=force_code)
+    return jsonify({"ok": True, "token": token, "force_code": force_code,
+                    "settings": original["settings"],
+                    "original_primary": original["primary"], **result})

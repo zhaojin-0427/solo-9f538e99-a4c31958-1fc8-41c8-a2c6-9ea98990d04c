@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}闭幕短片场试排 · 影展评审调度{% endblock %}
+{% block content %}
+<h1>闭幕短片场 · 试排</h1>
+<p class="sub">
+  为作品填写<strong>整数片长（分钟）</strong>并勾选<strong>必放片</strong>，
+  再填总片长的<strong>下限与上限</strong>（均不得超过 {{ max_minutes }} 分钟）。
+  只有已填片长且<strong>收齐两份有效评分</strong>的作品才可入选。
+</p>
+
+{% if settings_saved %}
+  <div class="alert ok">✅ 片长与必放设置已保存。填写总片长区间后即可试排。</div>
+{% endif %}
+{% if form_error %}
+  <div class="alert err">⛔ {{ form_error }}</div>
+{% endif %}
+
+<form method="post" action="{{ url_for('main.program_page') }}">
+  <div class="panel tight">
+    <table class="grid">
+      <thead>
+        <tr>
+          <th>作品</th><th>片长（分钟）</th><th>必放</th>
+          <th>有效评分</th><th>总分</th><th>能否入选</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for w in works %}
+        <tr>
+          <td class="mono">
+            <a href="{{ url_for('main.work_detail', code=w.code) }}">{{ w.code }}</a>
+            {% if w.title %}<span class="kv">· {{ w.title }}</span>{% endif %}
+          </td>
+          <td>
+            <input type="number" name="duration_{{ w.code }}"
+                   min="1" step="1" style="width:110px"
+                   value="{% if raw_durations is not none %}{{ raw_durations.get(w.code, '') }}{% elif w.duration is not none %}{{ w.duration }}{% endif %}"
+                   placeholder="整数分钟">
+          </td>
+          <td>
+            <input type="checkbox" name="must_include" value="{{ w.code }}"
+                   id="must_{{ w.code }}"
+                   {% if raw_must is not none %}{% if w.code in raw_must %}checked{% endif %}{% elif w.must_include %}checked{% endif %}>
+            <label for="must_{{ w.code }}" class="kv">必放</label>
+          </td>
+          <td>
+            {% if w.valid_scores == 2 %}
+              <span class="badge scored">已收齐 2/2</span>
+            {% else %}
+              <span class="badge pending">{{ w.valid_scores }}/2 份</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if w.total_score is not none %}
+              <span class="mono">{{ w.total_score | score_fmt }}</span>
+            {% else %}<span class="kv">—</span>{% endif %}
+          </td>
+          <td>
+            {% if w.eligible %}
+              <span class="badge active">可入选</span>
+            {% else %}
+              <span class="badge stale">不可入选</span>
+              <span class="kv">
+                {% if w.duration is none %}缺片长{% endif %}
+                {% if w.duration is none and w.valid_scores != 2 %}；{% endif %}
+                {% if w.valid_scores != 2 %}有效评分 {{ w.valid_scores }}/2{% endif %}
+              </span>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">总片长区间</h2>
+    <div style="display:flex;gap:16px;flex-wrap:wrap">
+      <label class="field" style="max-width:240px">
+        <span>下限（分钟）</span>
+        <input type="number" name="min_total" min="0" max="{{ max_minutes }}"
+               step="1" value="{{ min_total or '' }}" placeholder="0–{{ max_minutes }}">
+      </label>
+      <label class="field" style="max-width:240px">
+        <span>上限（分钟）</span>
+        <input type="number" name="max_total" min="1" max="{{ max_minutes }}"
+               step="1" value="{{ max_total or '' }}" placeholder="1–{{ max_minutes }}">
+      </label>
+    </div>
+    <p class="help" style="margin-top:0">
+      下限、上限都不得超过 {{ max_minutes }} 分钟。首选组合取总分最高者；
+      同分时取总片长较短的组合。
+    </p>
+    <div class="toolbar" style="margin-bottom:0">
+      <button class="btn secondary" type="submit" name="action" value="save">
+        只保存片长与必放
+      </button>
+      <button class="btn" type="submit" name="action" value="trial">
+        保存并试排
+      </button>
+    </div>
+  </div>
+</form>
+
+<div class="panel">
+  <h2 style="margin-top:0">规则提示</h2>
+  <ul class="help" style="margin:0;padding-left:20px">
+    <li>必放片缺片长或缺有效评分时，试排会指出是哪一部并<strong>停止排片</strong>，不会给出任何组合。</li>
+    <li>落选片（合格但未进首选）会逐个给出“纳入它”的最高分组合，并列出相对首选换入 / 换下的片目与分差。</li>
+    <li>补报回避会立即作废对应评分；该片在有效评分补齐前不能入选，需等下次试排重新计算。</li>
+    <li>每次试排都使用<strong>点击试排时</strong>的有效总分快照，之后交分不会改动已生成的试排结果。</li>
+    <li>对某一部落选片，可点“试算强制入选”额外要求它必须入选，页面会重算并给出与首选相比的换入 / 换下与分差。</li>
+  </ul>
+</div>
+{% endblock %}
